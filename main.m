@@ -17,7 +17,7 @@ k_mix   = phi_par*k_par + phi_abs*k_abs;      % regola in parallelo (limite supe
 
 T_ig = 650;  T0 = 288.15;  t_ig = 0.5;
 
-D_min = 0.02;                 % m, porta del grain PRINCIPALE, da definire
+D_min = 0.08;                 % m, porta del grain PRINCIPALE, da definire
 L  = 2*D_min;                 % L_riscaldata = n*D, n = 2
 As = pi*D_min*L;
 
@@ -25,7 +25,7 @@ mdot_ox_ign  = 0.1;           % kg/s, PORTATA N2O ALL'ACCENSIONE: da scegliere
 delta_h_gas  = 423;           % kJ/kg, N2O gas 288.15 -> 700 K (JANAF)
 dHvap_molare = 8.3;           % kJ/mol a 288.15 K (stima)
 N2O_principale_liquido = false;   % true se all'accensione l'N2O principale arriva liquido
-delta_h = delta_h_gas + N2O_principale_liquido*dHvap_molare/44.013*1e3;   % kJ/kg
+delta_h = delta_h_gas + N2O_principale_liquido*dHvap_molare/44.013*1e3;   % kJ/kg quello sotto è la massa molare in g/mol
 
 rend_th = 0.3;  SF = 2;
 
@@ -79,8 +79,9 @@ rho_id = 1/(w_ox/rho_kno3 + (1-w_ox)/rho_sorb);   % kg/m^3, densita' ideale
 rho_p  = f_dens*rho_id;
 V_p    = m_p/rho_p;                    % m^3
 
-D_carica = 0.02;                       % m, solo per avere un'idea dell'ingombro
-L_cil    = V_p/(pi*D_carica^2/4);      % m, cilindro pieno equivalente
+D_carica = 0.08;
+D_int= 0.04;   
+L_cil    = V_p/(pi/4*(D_carica^2-D_int^2));      % m, cilindro pieno equivalente
 
 fprintf('Tc = %.0f K | dh utile (congelato, -> %.0f K) = %.0f kJ/kg | controllo cp_fr = %.0f kJ/kg\n', ...
     r.Tc, T_target, r.dh, dh_check);
