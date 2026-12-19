@@ -1,6 +1,10 @@
 clear; clc
 
-%% 1) Energia per scaldare il grain principale (unità SI; energie in kJ)
+%% 0) Moduli Python
+cea        = py.importlib.import_module('cea');
+cea_matlab = py.importlib.import_module('cea.matlab');
+
+%% 1) Energia richiesta all'igniter (unita' SI; energie in kJ)
 rho_par = 900;   k_par = 0.25;  c_par = 2700;    % c in J/(kg K)
 rho_abs = 1050;  k_abs = 0.17;  c_abs = 1750;
 w_par = 0.9;  w_abs = 0.1;
@@ -9,112 +13,128 @@ rho_mix = 1/(w_par/rho_par + w_abs/rho_abs);
 c_mix   = w_par*c_par + w_abs*c_abs;
 phi_par = (w_par/rho_par)*rho_mix;
 phi_abs = 1 - phi_par;
-k_mix   = phi_par*k_par + phi_abs*k_abs;
+k_mix   = phi_par*k_par + phi_abs*k_abs;      % regola in parallelo (limite superiore)
 
 T_ig = 650;  T0 = 288.15;  t_ig = 0.5;
-q_req = (T_ig-T0)*sqrt(pi*k_mix*rho_mix*c_mix)/(2*sqrt(t_ig));   % W/m^2
 
-D_min = 0.02;                 % m, da definire
+D_min = 0.02;                 % m, porta del grain PRINCIPALE, da definire
 L  = 2*D_min;                 % L_riscaldata = n*D, n = 2
 As = pi*D_min*L;
-Q_fuel = q_req*As*t_ig/1000;  % kJ
 
-mdot_ox_ign = 0.1;            % kg/s, PORTATA N2O ALL'ACCENSIONE: da scegliere
-delta_h = 423;                % kJ/kg, N2O gas 288.15 -> 700 K (JANAF)
-Q_ox = mdot_ox_ign*delta_h*t_ig;   % kJ
+mdot_ox_ign  = 0.1;           % kg/s, PORTATA N2O ALL'ACCENSIONE: da scegliere
+delta_h_gas  = 423;           % kJ/kg, N2O gas 288.15 -> 700 K (JANAF)
+dHvap_molare = 8.3;           % kJ/mol a 288.15 K (stima)
+N2O_principale_liquido = false;   % true se all'accensione l'N2O principale arriva liquido
+delta_h = delta_h_gas + N2O_principale_liquido*dHvap_molare/44.013*1e3;   % kJ/kg
 
 rend_th = 0.3;  SF = 2;
-E_ign = (Q_fuel + Q_ox)/rend_th*SF;   % kJ
 
-%% 2) Reagenti CEA
-cea = py.importlib.import_module('cea');
-cea_matlab = py.importlib.import_module('cea.matlab');
+% Energia in funzione della durata t: q_req ~ 1/sqrt(t), Q_ox ~ t
+q_req  = @(t) (T_ig-T0)*sqrt(pi*k_mix*rho_mix*c_mix)./(2*sqrt(t));   % W/m^2
+Q_fuel = @(t) q_req(t)*As.*t/1000;                                   % kJ
+Q_ox   = @(t) mdot_ox_ign*delta_h*t;                                 % kJ
+E_ign  = @(t) (Q_fuel(t) + Q_ox(t))/rend_th*SF;                      % kJ
 
-hf_pdms = -749;     % kJ/mol (prova anche -653 per la sensibilita')
-pdms = cea.Reactant(pyargs('name','PDMS', ...
-    'formula', py.dict(pyargs('C',2,'H',6,'O',1,'Si',1)), ...
-    'molecular_weight', 74.155, ...
-    'enthalpy', hf_pdms, 'enthalpy_units','kJ/mol', ...
+%% 2) Propellente dell'igniter: KNSB (KNO3/sorbitolo)
+OF = 1.86;        % KNO3/sorbitolo in massa (65/35)
+
+% Nel database CEA non ci sono come reagenti: li definisco io.
+% NON chiamare il reagente 'KNO3': CEA prenderebbe la specie GASSOSA del
+% database (-315.8 kJ/mol) ignorando l'entalpia del solido scritta qui.
+kno3 = cea.Reactant(pyargs('name','KNO3_solido', ...
+    'formula', py.dict(pyargs('K',1,'N',1,'O',3)), ...
+    'molecular_weight', 101.103, ...
+    'enthalpy', -494.63, 'enthalpy_units','kJ/mol', ...   % NIST, solido a 298.15 K
+    'temperature', 298.15));
+sorb = cea.Reactant(pyargs('name','SORBITOLO', ...
+    'formula', py.dict(pyargs('C',6,'H',14,'O',6)), ...
+    'molecular_weight', 182.17, ...
+    'enthalpy', -1353.7, 'enthalpy_units','kJ/mol', ...   % NIST, solido a 298.15 K
     'temperature', 298.15));
 
-dHvap_molare = 8.3;                 % kJ/mol a 288.15 K (stima)
-hl_n2o = 81.66 - dHvap_molare;      % kJ/mol
-n2o = cea.Reactant(pyargs('name','N2O_L', ...
-    'formula', py.dict(pyargs('N',2,'O',1)), ...
-    'molecular_weight', 44.013, ...
-    'enthalpy', hl_n2o, 'enthalpy_units','kJ/mol', ...
-    'temperature', 288.15));
+reac  = py.list({sorb, kno3});       % [combustibile, ossidante]
+fa    = py.list({1.0, 0.0});         % fuel_amounts
+oa    = py.list({0.0, 1.0});         % oxid_amounts
+Treac = py.list({298.15, 298.15});   % richiesto da rocket_solve
 
-reac = py.list({pdms, n2o});        % [combustibile, ossidante]
-fa = py.list({1.0, 0.0});           % fuel_amounts
-oa = py.list({0.0, 1.0});           % oxid_amounts
+pc = 10;          % bar, pressione a cui brucia la carica (a 1 atm Tc scende di ~110 K)
+T_target = 700;   % K: sotto questa T il gas dell'igniter non scalda piu' grain (650 K) ne' N2O (700 K)
 
-%% 3) Δh_mix dall'equilibrio CEA
-pc = 10;   % bar, pressione di camera dell'igniter (scelta tua)
-OF = 3;    % scelta tua / sweep
-Treac = py.list({298.15, 288.15});   % [PDMS, N2O_L]
+rho_kno3 = 2109;  rho_sorb = 1489;   % kg/m^3, componenti puri
+f_dens   = 0.95;  % frazione della densita' ideale ottenuta nel casting: MISURALA sui grani
 
-sol = cea_matlab.rocket_solve(reac, pc, pyargs('pi_p',10, ...
-    'T_reac', Treac, ...
-    'fuel_amounts',fa,'oxid_amounts',oa,'of_ratio',OF));
+%% 3) Combustione (CEA) e calore utile
+r = cea_igniter(cea, cea_matlab, reac, fa, oa, Treac, pc, OF, T_target);
+dh_check = r.cp_fr*(r.Tc - T_target);   % controllo grossolano (cp congelato, senza latente K2CO3)
 
-eq  = cea_matlab.eq_solve(cea.TP, reac, pyargs('T',T0,'P',pc, ...
-    'T_reac', Treac, ...
-    'fuel_amounts',fa,'oxid_amounts',oa,'of_ratio',OF));
-
-Tc   = double(sol.T);         Tc   = Tc(1);          % K, camera
-h_c  = double(sol.enthalpy);  h_c  = h_c(1);         % kJ/kg, camera
-h_T0 = double(eq.enthalpy);   h_T0 = h_T0(1);        % kJ/kg, prodotti a T0
-dh_mix_rig = h_c - h_T0;                             % kJ/kg di miscela
-
-cp = double(sol.cp);                                 % kJ/(kg K)
-dh_mix_cp = cp(1)*(Tc - T0);                         % controllo
-
-%% 4) Massa di propellente dell'igniter
+%% 4) Massa e volume della carica
 eta_comb = 0.9;
-m_p  = E_ign/(eta_comb*dh_mix_rig);   % kg
-m_f  = m_p/(1+OF);
-m_ox = m_p - m_f;
+E_p  = E_ign(t_ig);                    % kJ, da fornire entro t_ig
+m_p  = E_p/(eta_comb*r.dh);            % kg di KNSB
+m_ox = m_p*OF/(1+OF);                  % kg di KNO3
+m_f  = m_p - m_ox;                     % kg di sorbitolo
 
-fprintf('Tc = %.0f K | dh_mix (rig) = %.0f kJ/kg | dh_mix (cp) = %.0f kJ/kg\n', ...
-    Tc, dh_mix_rig, dh_mix_cp);
-fprintf('Q_fuel = %.2f kJ | Q_ox = %.2f kJ | E_ign = %.1f kJ | m_p = %.1f g\n', ...
-    Q_fuel, Q_ox, E_ign, m_p*1e3);
+w_ox   = OF/(1+OF);
+rho_id = 1/(w_ox/rho_kno3 + (1-w_ox)/rho_sorb);   % kg/m^3, densita' ideale
+rho_p  = f_dens*rho_id;
+V_p    = m_p/rho_p;                    % m^3
 
-%% 5) Lunghezza minima del grain di silicone
-rho_sil = 1080;
-a_r = 5e-5;  n_r = 0.6;   % ASSUNTI: SI (r in m/s, G in kg/m^2 s). Da sostituire!
-r0  = D_min/2;
-N   = 2*n_r + 1;
-t_burn_v = 0.5:0.25:2;                 % s
-OF_v     = 1.5:0.5:5;
+D_carica = 0.02;                       % m, solo per avere un'idea dell'ingombro
+L_cil    = V_p/(pi*D_carica^2/4);      % m, cilindro pieno equivalente
 
-L_sil = nan(numel(OF_v), numel(t_burn_v));
-G0    = L_sil;
-for i = 1:numel(OF_v)
-    OFi = OF_v(i);
-    s  = cea_matlab.rocket_solve(reac, pc, pyargs('pi_p',10,'T_reac',Treac, ...
-        'fuel_amounts',fa,'oxid_amounts',oa,'of_ratio',OFi));
-    e  = cea_matlab.eq_solve(cea.TP, reac, pyargs('T',T0,'P',pc,'T_reac',Treac, ...
-        'fuel_amounts',fa,'oxid_amounts',oa,'of_ratio',OFi));
-    hc = double(s.enthalpy); hc = hc(1);
-    h0 = double(e.enthalpy); h0 = h0(1);
-    dh = hc - h0;                          % kJ/kg
-    mp  = E_ign/(eta_comb*dh);             % kg
-    mf  = mp/(1+OFi);   mox = mp - mf;
-    for j = 1:numel(t_burn_v)
-        tb = t_burn_v(j);
-        mdot = mox/tb;                     % kg/s N2O dell'igniter
-        rb = (a_r*N*(mdot/pi)^n_r*tb + r0^N)^(1/N);
-        L_sil(i,j) = mf/(rho_sil*pi*(rb^2 - r0^2));   % m
-        G0(i,j)    = mdot/(pi*r0^2);                  % kg/m^2 s iniziale
-    end
+fprintf('Tc = %.0f K | dh utile (congelato, -> %.0f K) = %.0f kJ/kg | controllo cp_fr = %.0f kJ/kg\n', ...
+    r.Tc, T_target, r.dh, dh_check);
+fprintf('Q_fuel = %.2f kJ | Q_ox = %.2f kJ | E_ign = %.1f kJ\n', Q_fuel(t_ig), Q_ox(t_ig), E_p);
+fprintf('m_p = %.1f g (KNO3 %.1f g, sorbitolo %.1f g)\n', m_p*1e3, m_ox*1e3, m_f*1e3);
+fprintf('rho = %.0f kg/m^3 (%.0f%% di %.0f) | V = %.1f cm^3 | cilindro D = %.0f mm -> L = %.0f mm\n', ...
+    rho_p, f_dens*100, rho_id, V_p*1e6, D_carica*1e3, L_cil*1e3);
+
+%% Funzioni locali
+function r = cea_igniter(cea, cea_matlab, reac, fa, oa, Treac, pc, OF, T_target)
+% Camera di combustione (HP) e calore utile fino a T_target a composizione congelata.
+sol = cea_matlab.rocket_solve(reac, pc, pyargs('pi_p',10, 'T_reac',Treac, ...
+    'fuel_amounts',fa, 'oxid_amounts',oa, 'of_ratio',OF));
+if ~sol.converged
+    error('CEA non converge (O/F = %.2f, last_error = %d)', OF, sol.last_error);
+end
+T   = double(sol.T);         r.Tc    = T(1);      % K, camera
+h   = double(sol.enthalpy);  r.h_c   = h(1);      % kJ/kg, camera
+cpf = double(sol.cp_fr);     r.cp_fr = cpf(1);    % kJ/(kg K), congelato
+r.dh = r.h_c - h_congelata(cea, sol.mass_fractions, T_target);   % kJ/kg
 end
 
-% Vincolo sul flusso di ossidante (esempio: 100-600 kg/m^2 s)
-ok = (G0 > 100) & (G0 < 600);
-L_ok = L_sil;  L_ok(~ok) = NaN;
-[Lmin, idx] = min(L_ok(:));
-[ii, jj] = ind2sub(size(L_ok), idx);
-fprintf('L_min = %.1f mm  (O/F = %.1f, t_burn = %.2f s, G0 = %.0f kg/m2s)\n', ...
-    Lmin*1e3, OF_v(ii), t_burn_v(jj), G0(ii,jj));
+function h = h_congelata(cea, mf, T)
+% Entalpia (kJ/kg) della composizione di camera congelata, alla temperatura T.
+% Le specie condensate passano alla fase valida a T (calore latente incluso);
+% i gas restano gas, anche KOH (stima conservativa di ~5%).
+nomi = cellfun(@char, cell(py.list(mf.keys())), 'UniformOutput', false);
+y = zeros(1, numel(nomi));
+for k = 1:numel(nomi)
+    v = double(mf.get(nomi{k}));
+    y(k) = v(1);                                   % stazione 1 = camera
+end
+tieni = y > 1e-7;
+nomi = cellfun(@(n) fase_stabile(n, T), nomi(tieni), 'UniformOutput', false);
+y = y(tieni);
+[nomi, ~, ic] = unique(nomi);
+y = accumarray(ic(:), y(:));
+mix = cea.Mixture(py.list(nomi(:)'));
+h = mix.calc_property(cea.ENTHALPY, py.numpy.ravel(py.numpy.array(y(:)')), T)/1e3;   % J/kg -> kJ/kg
+end
+
+function nome = fase_stabile(nome, T)
+% Fase condensata valida a T, con i range del thermo.inp di CEA.
+% Fuori dal suo range CEA estrapola senza avvisi, quindi serve la mappa.
+if ~contains(nome, '(')
+    return                                         % specie gassosa
+end
+switch extractBefore(nome, '(')
+    case 'K2CO3'   % (a) 300-693 K, (b) 693-1173 K, (L) > 1173 K
+        fasi = {'K2CO3(a)', 'K2CO3(b)', 'K2CO3(L)'};  Tlim = [693 1173];
+    case 'KOH'     % (b) 298-517 K, (c) 517-679 K, (L) > 679 K
+        fasi = {'KOH(b)', 'KOH(c)', 'KOH(L)'};        Tlim = [517 679];
+    otherwise
+        error('Fase condensata non prevista: %s (aggiungila in fase_stabile)', nome);
+end
+nome = fasi{1 + sum(T >= Tlim)};
+end
