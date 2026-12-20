@@ -107,11 +107,15 @@ t_ign_v   = linspace(0.2, 1.0, 9);        % s, passo 0.1
 mdot_ox_v = linspace(0.1, 1.0, 901);      % kg/s, passo 0.001
 
 H_mat = zeros(numel(t_ign_v), numel(mdot_ox_v));   % m
+
+m_p_mat = zeros(size(H_mat));    
+
 for i = 1:numel(t_ign_v)                  % ciclo esterno: tempo di accensione
     t = t_ign_v(i);
     for j = 1:numel(mdot_ox_v)            % ciclo interno: portata di N2O
         E  = E_ign(t, mdot_ox_v(j));      % kJ
         mp = E/(eta_comb*r.dh);           % kg di KNSB
+        m_p_mat(i,j) = mp;              
         V  = mp/rho_p;                    % m^3
         H_mat(i,j) = V/A_corona;          % m
     end
@@ -128,3 +132,47 @@ ylabel('Altezza della ciambella  [mm]');
 title(sprintf('Igniter KNSB, ciambella %.0f/%.0f mm, p_c = %.2f bar', D_int*1e3, D_est*1e3, pc));
 legend('Location', 'northwest');
 
+%% 7) Massa di propellente vs portata di ossidante
+
+figure;
+hold on
+grid on
+box on
+
+colori = parula(numel(t_ign_v));
+
+for i = 1:numel(t_ign_v)
+
+    plot(mdot_ox_v, m_p_mat(i,:)*1e3, ...
+        'LineWidth', 1.8, ...
+        'Color', colori(i,:), ...
+        'DisplayName', sprintf('t_{ign} = %.1f s', t_ign_v(i)));
+
+end
+
+% Retta orizzontale di riferimento a 80 g
+yline(80, 'r', '80 g', ...
+    'LineWidth', 1.8, ...
+    'LabelHorizontalAlignment', 'right', ...
+    'HandleVisibility', 'off');
+
+
+xlabel('Portata di N_2O [kg/s]', ...
+    'FontSize',13, 'FontWeight','bold');
+
+ylabel('Massa di propellente [g]', ...
+    'FontSize',13, 'FontWeight','bold');
+
+title('Massa di propellente in funzione della portata di ossidante', ...
+    'FontSize',14);
+
+legend('Location','northwest');
+
+xlim([0.1 1]);
+xticks(0.1:0.1:1);
+
+set(gca,'FontSize',12);
+set(gca,'LineWidth',1);
+set(gca,'GridAlpha',0.3);
+
+hold off
