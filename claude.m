@@ -17,7 +17,7 @@ k_mix   = phi_par*k_par + phi_abs*k_abs;      % regola in parallelo (limite supe
 
 T_ig = 650;  T0 = 288.15;  t_ig = 0.5;        % T_ig: ipotesi (la fusione a ~343 K non e' modellata)
 
-D_min = 0.02;                 % m, porta del grain PRINCIPALE, da definire
+D_min = 0.08;                 % m, porta del grain PRINCIPALE, da definire
 L  = 2*D_min;                 % L_riscaldata = n*D, n = 2
 As = pi*D_min*L;
 
